@@ -139,9 +139,6 @@ export default function DirectAutomationEditor({id}:{id?:string}){
     const entries=effectiveKeywords.slice(0,11);
     if(!entries.length||entries.length>10){setError("بین ۱ تا ۱۰ کلمه کلیدی وارد کنید.");return;}
     if(!messages.length||messages.length>5){setError("بین ۱ تا ۵ پیام اضافه کنید.");return;}
-    if(messages.slice(0,-1).some(item=>item.messageType==="FORM")){
-      setError("فرم باید آخرین پیام باشد؛ پس از فرم، سیستم منتظر انتخاب کاربر می‌ماند.");return;
-    }
     setSaving(true);setError("");
     try{
       const prepared:MessageDraft[]=[];
@@ -276,8 +273,8 @@ export default function DirectAutomationEditor({id}:{id?:string}){
       <p className="rounded-xl border p-3 text-xs leading-6"
        style={{borderColor:dairaPalette.border,color:dairaPalette.text.body}}>
        پیام‌ها پشت سر هم، به ترتیب نمایش داده‌شده، ارسال می‌شوند.
-       اگر یک پیام «فرم» باشد، باید در انتهای لیست قرار بگیرد؛
-       چون ارسال آن تا دریافت انتخاب کاربر منتظر می‌ماند. آپلود ویدیو فعلاً غیرفعال است.
+       هنگام رسیدن به فرم، ارسال متوقف می‌شود و پس از تکمیل مسیر انتخابی کاربر، پیام‌های بعدی ارسال می‌شوند.
+       آپلود ویدیو فعلاً غیرفعال است.
       </p>
       <button type="button" onClick={()=>void save()}
        disabled={saving||!keywordValid||!hasChanges}

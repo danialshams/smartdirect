@@ -12,7 +12,7 @@ import { getAutomatedMessageBlockReason } from "@/lib/instagram/automated-messag
 import { scheduleSmartReminder } from "./smart-reminders";
 import { evaluateAutomationConditions } from "./conditions";
 import { resolveAutomationAction } from "./action";
-import { resolveNextSequentialMessage, resolveQuickReplyDestination } from "./quick-reply-flow";
+import { resolveNextSequentialMessage, resolveStoredReply, resolveAfterForm } from "./quick-reply-flow";
 import {
   claimAutomationExecution,
   completeAutomationExecution,
@@ -197,7 +197,10 @@ async function executeAutomationInternal(input: ExecuteAutomationInput) {
   // 5. Determine first/current message
   // =========================================================
 
-  let currentMessage = automation.messages[0];
+  let currentMessage: (typeof automation.messages)[number] | null = automation.messages[0];
+  const visitedMessages = new Set<string>();
+  const executedMessages: string[] = [];
+  let lastAutomatedOutboundId: string | null = null;
 
   // =========================================================
   // 6. Quick Reply branch
@@ -214,67 +217,9 @@ async function executeAutomationInternal(input: ExecuteAutomationInput) {
       : null);
 
   if (selectedPayload || input.selectedQuickReplyId) {
-    const allQuickReplies = automation.messages.flatMap((message) => message.quickReplies);
-
-    const rootReply = input.selectedQuickReplyId && !input.selectedQuickReplyId.includes("::")
-      ? allQuickReplies.find((reply) => reply.id === input.selectedQuickReplyId)
-      : null;
-
-    type QuickReplyNode = Record<string, unknown>;
-    const findNode = (node: unknown, payload: string): QuickReplyNode | null => {
-      if (!node || typeof node !== "object" || Array.isArray(node)) return null;
-      const record = node as QuickReplyNode;
-      if (record.payload === payload) return record;
-
-      const children = [
-        ...(Array.isArray(record.quickReplies) ? record.quickReplies : []),
-        ...(Array.isArray(record.destinationQuickReplies) ? record.destinationQuickReplies : []),
-      ];
-
-      for (const child of children) {
-        const found = findNode(child, payload);
-        if (found) return found;
-      }
-
-      return null;
-    };
-
-    let selectedNode: QuickReplyNode | null = null;
-
-    // A top-level quick reply has its destination stored directly in
-    // that row's replyText. Nested replies are stored inside that JSON
-    // tree and must be resolved by payload.
-    if (rootReply?.replyText && input.selectedQuickReplyId && !input.selectedQuickReplyId.includes("::")) {
-      try {
-        selectedNode = JSON.parse(rootReply.replyText);
-      } catch {
-        selectedNode = null;
-      }
-    } else if (selectedPayload) {
-      for (const reply of allQuickReplies) {
-        if (!reply.replyText) continue;
-        try {
-          selectedNode = findNode(JSON.parse(reply.replyText), selectedPayload);
-          if (selectedNode) break;
-        } catch {
-          // Ignore malformed legacy reply metadata and continue searching.
-        }
-      }
-    }
-
-    console.log("[Automation Engine] Quick Reply destination lookup:", {
-      automationId: automation.id,
-      selectedQuickReplyId: input.selectedQuickReplyId ?? null,
-      selectedQuickReplyPayload: selectedPayload,
-      found: Boolean(selectedNode),
-      rootQuickReplyCount: allQuickReplies.length,
-    });
-
-    if (!selectedNode) {
-      throw new Error("Quick reply destination not found");
-    }
-
-    const destination = selectedNode;
+    const selection = resolveStoredReply(automation.messages, input.selectedQuickReplyId, selectedPayload);
+    if (!selection) throw new Error("Quick reply destination not found");
+    const { message: ownerMessage, reply: rootReply, node: destination } = selection;
 
     // Root Quick Replies use "type"; nested nodes from the client
     // serializer use "destinationType". Normalize both shapes.
@@ -297,7 +242,7 @@ async function executeAutomationInternal(input: ExecuteAutomationInput) {
         : null;
 
     const destinationMessage = {
-      id: `destination:${rootReply?.id ?? "payload"}:${selectedPayload ?? "selected"}:${Date.now()}`,
+      id: `destination:${rootReply.id}:${selectedPayload ?? "selected"}`,
       messageType:
         destinationType === "TEXT" ? AutomationMessageType.TEXT :
         destinationType === "FORM" ? AutomationMessageType.FORM :
@@ -397,32 +342,19 @@ async function executeAutomationInternal(input: ExecuteAutomationInput) {
       },
     });
 
-    try {
-      await scheduleSmartReminder({ automationId: automation.id, conversationId: conversation.id, anchorMessageId: savedDestination.id });
-    } catch (error) {
-      console.error("[SMART_REMINDER] scheduling after quick reply failed", error);
-    }
+    lastAutomatedOutboundId = savedDestination.id;
+    executedMessages.push(destinationMessage.id);
 
-    const quickReplyResult = {
-      success: true,
-      executed: true,
-      conversationId: conversation.id,
-      executedMessages: [destinationMessage.id],
-    };
-
-    if (idempotencyKey) {
-      await completeAutomationExecution(idempotencyKey, quickReplyResult, idempotencyLeaseToken);
-    }
-
-    return quickReplyResult;
+    // Only keyword-triggered DM sequences use implicit continuation.
+    // A nested question pauses again; a leaf resumes after its owning form.
+    // Explicit exit options and other automation entry points remain terminal.
+    currentMessage = automation.triggerType === "DM" && Boolean(automation.keyword?.trim())
+      && ownerMessage.messageType === "FORM" && !ownerMessage.formId
+      ? resolveAfterForm(automation.messages, ownerMessage.id, destinationType,
+          destinationMessage.quickReplies.length > 0, destination.isExit === true)
+      : null;
   }
-  // =========================================================
-  // 7. Prevent circular flow
-  // =========================================================
 
-  const visitedMessages = new Set<string>();
-  const executedMessages: string[] = [];
-  let lastAutomatedOutboundId: string | null = null;
   let privateReplyCommentId = input.commentId ?? null;
   const isCommentTriggeredFlow = Boolean(input.commentId);
 
@@ -514,6 +446,7 @@ async function executeAutomationInternal(input: ExecuteAutomationInput) {
         await failAutomationExecution(
           idempotencyKey,
           result.error ?? "Automation message could not be sent.",
+          idempotencyLeaseToken,
         );
       }
 
