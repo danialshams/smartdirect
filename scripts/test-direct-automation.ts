@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { matchesAutomationKeyword, splitAutomationKeywords } from "../src/lib/automation/trigger";
 import { directAutomationHasChanges, responseFingerprint, responseSequenceFingerprint } from "../components/dashboard/automation-response-compare";
+import { resolveStoredReply, resolveAfterForm } from "../src/lib/automation/quick-reply-flow";
 import type { MessageDraft, QuickReplyDraft } from "../components/dashboard/automation-form-utils";
 
 assert.deepEqual(splitAutomationKeywords(" قیمت، موجودی; ۱ "), ["قیمت", "موجودی", "1"]);
@@ -207,3 +208,29 @@ console.log("DIRECT_AUTOMATION_INTEGRATION_OK",{
   liveContinuationPreservation:true,duplicateKeywordGuard:true,
   multiTypeEditor:true,sidebar:true,
 });
+
+assert.ok(!directEditor.includes("فرم باید آخرین پیام باشد"), "Interactive forms may appear before other messages");
+assert.ok(!api.includes("فرم باید آخرین پیام باشد"), "API must accept interactive form sequences");
+assert.ok(api.includes("seenReplyPayloads"), "Quick reply payloads must be unique across the entire DM sequence");
+assert.ok(automationEngine.includes("resolveAfterForm(automation.messages, ownerMessage.id"), "Resume after the selected form, not the first message");
+assert.ok(automationEngine.includes("currentMessage.quickReplies.length > 0"), "Do not send later messages before a choice");
+const chain = [
+  { id: "intro", quickReplies: [] },
+  { id: "form1", quickReplies: [{ id: "root1", payload: "p1", replyText: JSON.stringify({
+    destinationType: "FORM", destinationQuickReplies: [{ payload: "leaf1", destinationType: "TEXT" }],
+  }) }] },
+  { id: "image", quickReplies: [] },
+  { id: "form2", quickReplies: [{ id: "root2", payload: "p2", replyText: JSON.stringify({ destinationType: "TEXT" }) }] },
+  { id: "end", quickReplies: [] },
+];
+const first = resolveStoredReply(chain, "root1", "p1");
+assert.equal(first?.message.id, "form1");
+assert.equal(resolveAfterForm(chain, "form1", "FORM", true, false), null);
+const leaf = resolveStoredReply(chain, "root1::leaf1", "leaf1");
+assert.equal(leaf?.node.destinationType, "TEXT");
+assert.equal(resolveAfterForm(chain, leaf!.message.id, "TEXT", false, false)?.id, "image");
+assert.equal(resolveStoredReply(chain, "root2", "p2")?.message.id, "form2");
+assert.equal(resolveAfterForm(chain, "form2", "TEXT", false, false)?.id, "end");
+assert.equal(resolveAfterForm(chain, "form2", "TEXT", false, true), null, "Explicit exit must stop");
+assert.equal(resolveAfterForm(chain, "end", "TEXT", false, false), null);
+assert.equal(resolveStoredReply(chain, "root2::leaf1", "leaf1"), null, "Do not cross form trees");

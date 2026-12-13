@@ -52,6 +52,7 @@ async function save(request:NextRequest,editing:boolean){
   const MAX_DM_MESSAGES = 5;
   if (!rawMessages.length || rawMessages.length > MAX_DM_MESSAGES)
     throw new RuleError("بین ۱ تا ۵ پیام برای هر پاسخ خودکار دایرکت مجاز است.");
+  const seenReplyPayloads = new Set<string>();
   const parsedMessages = rawMessages.map((entry, index) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry))
       throw new RuleError(`ساختار پیام ${index + 1} نامعتبر است.`);
@@ -67,14 +68,14 @@ async function save(request:NextRequest,editing:boolean){
       throw new RuleError(`فایل پیام ${index + 1} را انتخاب کنید.`);
     if (messageType === "SHOWCASE" && !showcaseId)
       throw new RuleError(`ویترین پیام ${index + 1} را انتخاب کنید.`);
-    const replies = messageType === "FORM" ? parseReplies(raw.quickReplies) : [];
+    const replies = messageType === "FORM" ? parseReplies(raw.quickReplies, 0, seenReplyPayloads) : [];
     return { id:clean(raw.id),messageType,text,mediaUrl,mediaId,showcaseId,formId,
       savedResponseId:raw.savedResponseId,replies };
   });
-  // A form waits for the recipient to choose an option; unlike text/media, it
-  // cannot be followed by an automatically sent message in the same run.
-  if (parsedMessages.slice(0, -1).some(item => item.messageType === "FORM"))
-    throw new RuleError("فرم باید آخرین پیام باشد؛ ارسال پاسخ بعدی منتظر انتخاب کاربر می‌ماند.");
+  // Legacy external forms have no quick-reply continuation event. The
+  // interactive forms composed in the DM editor do not use formId.
+  if (parsedMessages.slice(0, -1).some(item => item.messageType === "FORM" && item.formId))
+    throw new RuleError("فرم لینک‌دار قدیمی را در انتهای فهرست قرار دهید؛ فرم تعاملی می‌تواند در هر جای فهرست باشد.");
   const account=await prisma.instagramAccount.findFirst({where:{id:instagramAccountId,userId:session.user.id,isConnected:true},select:{id:true}});
   if(!account)throw new RuleError("پیج اینستاگرام متصل و متعلق به شما نیست.",403);
   // Validate each saved-response reference against this account; never reuse a
